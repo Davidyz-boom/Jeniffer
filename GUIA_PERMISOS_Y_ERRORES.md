@@ -1,47 +1,60 @@
-# 🛡️ Guía Detallada: Permisos (RBAC), Reglas de Negocio y Recorrido de Errores
+# 🛡️ Guía de Sustentación: Matriz de Permisos, Preguntas de la Profe, Thunder Client y Errores
 
-Esta guía explica **exactamente qué puede y qué no puede hacer cada rol en todos los módulos reales de ControlLabs** (`auth`, `users`, `rooms`, `equipment`, `loans`, `incidents`, `dashboard`), **por qué aparece cada error en Thunder Client** y **cómo viaja el error por el código**.
-
----
-
-## Parte 1 · Matriz Real de Permisos por Módulo y Rol
-
-Todos los endpoints (excepto `/api/v1/health` y `/api/v1/auth/login`) pasan primero por **`authenticate`** (`src/middlewares/auth.middleware.ts`), así que sin token o con token alterado siempre responden **`401 Unauthorized`**.
-
-| Módulo / Endpoint | `GUARDA` | `INSTRUCTOR` | `ADMIN` | Qué valida en el código |
-|---|:---:|:---:|:---:|---|
-| **`/api/v1/auth`** | | | | |
-| `POST /login` | ✅ `200` | ✅ `200` | ✅ `200` | Público (`validateLoginPayload` + `AuthService.login`) |
-| `GET /me` | ✅ `200` | ✅ `200` | ✅ `200` | `authenticate` (devuelve `req.user`) |
-| **`/api/v1/users` (`user.routes.ts`)** | | | | |
-| `POST /` (crear usuario) | ❌ **`403`** | ❌ **`403`** | ✅ `201` | `authorize('ADMIN')` + `UserService.createUser` |
-| `GET /` y `GET /:id` | ❌ **`403`** | ❌ **`403`** | ✅ `200` | `authorize('ADMIN')` |
-| `PATCH /:id` (editar perfil) | ✅ Solo su ID (`403` si es otro) | ✅ Solo su ID (`403` si es otro) | ✅ Cualquiera | `UserService.updateUser` valida `requesterId !== id` |
-| `PATCH /:id/active` y `PATCH /:id/role` | ❌ **`403`** | ❌ **`403`** | ✅ `200` | `authorize('ADMIN')` + `UserService.ensureAdminRequester` |
-| **`/api/v1/rooms` (`room.routes.ts`)** | | | | |
-| `GET /` y `GET /:id` | ✅ `200` | ✅ `200` | ✅ `200` | `authenticate` (cualquier rol logueado consulta) |
-| `POST /` y `PATCH /:id` | ❌ **`403`** | ❌ **`403`** | ✅ `201`/`200` | `authorize('ADMIN')` + `RoomService.ensureRequester` |
-| `PATCH /:id/status` | ✅ `200` | ❌ **`403`** | ✅ `200` | `authorize('ADMIN', 'GUARDA')` |
-| **`/api/v1/equipment` (`equipment.routes.ts`)** | | | | |
-| `GET /` y `GET /:id` | ✅ `200` | ✅ `200` | ✅ `200` | `authenticate` (cualquier rol logueado consulta) |
-| `POST /` (crear equipo) | ❌ **`403`** | ❌ **`403`** | ✅ `201` | `authorize('ADMIN')` + `EquipmentService` |
-| `PATCH /:id`, `/:id/status`, `/:id/move` | ❌ **`403`** | ❌ **`403`** | ✅ `200` | `authorize('ADMIN')` + valida préstamos vigentes (`409`) |
-| **`/api/v1/loans` (`loan.routes.ts`)** | | | | |
-| `POST /` (registrar préstamo) | ✅ `201` | ❌ **`403`** | ❌ **`403`** | `authorize('GUARDA')` + capacidad/estado de sala/PCs |
-| `GET /search` y `GET /:id` | ✅ Solo los suyos (`403` si ajeno) | ✅ Solo los suyos (`403` si ajeno) | ✅ Todos | Filtro y ownership en `LoanController` + `LoanService` |
-| `PUT /:id/accept` | ❌ **`403`** | ✅ Solo asignados (`200` / `403` si ajeno) | ❌ **`403`** | `authorize('INSTRUCTOR')` + ownership + `409` si ya aceptado |
-| **`/api/v1/incidents` (`incident.routes.ts`)** | | | | |
-| `POST /` (reportar novedad) | ✅ `201` | ✅ `201` | ✅ `201` | `authorize('ADMIN', 'GUARDA', 'INSTRUCTOR')` |
-| `GET /` y `GET /:id` | ✅ `200` | ✅ `200` | ✅ `200` | `authorize('ADMIN', 'GUARDA', 'INSTRUCTOR')` |
-| `PATCH /:id/status` | ✅ `200` | ❌ **`403`** | ✅ `200` | `authorize('ADMIN', 'GUARDA')` + máquina de estados |
-| **`/api/v1/dashboard` (`dashboard.routes.ts`)** | | | | |
-| `GET /summary` | ❌ **`403`** | ✅ `501` | ✅ `501` | `authorize('ADMIN', 'INSTRUCTOR')` (esqueleto `501`) |
+Esta guía reúne la **matriz oficial de permisos** de todos los endpoints de ControlLabs, **cómo probar cada caso en Thunder Client**, las **preguntas tipo sustentación basadas en esa matriz** y el **recorrido exacto de los errores en el código**.
 
 ---
 
-## Parte 2 · Pregunta Típica en Thunder Client: *"¿Por qué el Guarda NO puede guardar equipos?"*
+## Parte 1 · Matriz Oficial de Permisos (29 Endpoints)
 
-### 1. Cómo mostrarlo en Thunder Client
+> **Regla base:** Todos los endpoints (excepto `/api/v1/health` y `/api/v1/auth/login`) ejecutan primero `authenticate` (`src/middlewares/auth.middleware.ts`). Si no envías token Bearer o está alterado/expirado, responden **`401 Unauthorized`**.
+
+| Método | Endpoint | GUARDA | INSTRUCTOR | ADMIN | Respuesta esperada* | Condición / observación |
+|---|---|---|---|---|:---:|---|
+| `GET` | `/api/v1/health` | Público | Público | Público | `200` | Endpoint de salud; no usa autenticación |
+| `POST` | `/api/v1/auth/login` | Público | Público | Público | `200` | Valida credenciales (`bcryptjs`); no requiere token |
+| `GET` | `/api/v1/auth/me` | Sí | Sí | Sí | `200` | Requiere token válido; devuelve el usuario autenticado (`req.user`) |
+| `POST` | `/api/v1/users` | No (`403`) | No (`403`) | Sí | `201` | Solo `ADMIN`; validación adicional en `UserService` |
+| `GET` | `/api/v1/users` | No (`403`) | No (`403`) | Sí | `200` | Solo `ADMIN` |
+| `GET` | `/api/v1/users/:id` | No (`403`) | No (`403`) | Sí | `200` | Solo `ADMIN` |
+| `PATCH` | `/api/v1/users/:id` | Sí — solo propio perfil | Sí — solo propio perfil | Sí — cualquier usuario | `200` | `GUARDA` e `INSTRUCTOR` solo pueden editar el usuario cuyo ID coincide con el suyo; `ADMIN` puede editar cualquiera |
+| `PATCH` | `/api/v1/users/:id/active` | No (`403`) | No (`403`) | Sí | `200` | Solo `ADMIN`; activar/desactivar usuarios |
+| `PATCH` | `/api/v1/users/:id/role` | No (`403`) | No (`403`) | Sí | `200` | Solo `ADMIN`; cambiar el rol |
+| `POST` | `/api/v1/rooms` | No (`403`) | No (`403`) | Sí | `201` | Solo `ADMIN` |
+| `GET` | `/api/v1/rooms` | Sí | Sí | Sí | `200` | Cualquier usuario autenticado |
+| `GET` | `/api/v1/rooms/:id` | Sí | Sí | Sí | `200` | Cualquier usuario autenticado |
+| `PATCH` | `/api/v1/rooms/:id/status` | Sí | No (`403`) | Sí | `200` | `ADMIN` o `GUARDA`; cambiar estado del ambiente |
+| `PATCH` | `/api/v1/rooms/:id` | No (`403`) | No (`403`) | Sí | `200` | Solo `ADMIN`; modificar datos del ambiente |
+| `POST` | `/api/v1/equipment` | No (`403`) | No (`403`) | Sí | `201` | Solo `ADMIN` |
+| `GET` | `/api/v1/equipment` | Sí | Sí | Sí | `200` | Cualquier usuario autenticado |
+| `GET` | `/api/v1/equipment/:id` | Sí | Sí | Sí | `200` | Cualquier usuario autenticado |
+| `PATCH` | `/api/v1/equipment/:id/status` | No (`403`) | No (`403`) | Sí | `200` | Solo `ADMIN` |
+| `PATCH` | `/api/v1/equipment/:id/move` | No (`403`) | No (`403`) | Sí | `200` | Solo `ADMIN` |
+| `PATCH` | `/api/v1/equipment/:id` | No (`403`) | No (`403`) | Sí | `200` | Solo `ADMIN` |
+| `POST` | `/api/v1/loans` | Sí | No (`403`) | No (`403`) | `201` | Solo `GUARDA`; registra préstamo |
+| `GET` | `/api/v1/loans/search` | Sí — solo propios | Sí — solo propios | Sí — todos | `200` | `GUARDA` consulta préstamos asociados a su ID; `INSTRUCTOR` los asociados a su ID; `ADMIN` consulta todos |
+| `GET` | `/api/v1/loans/:id` | Sí — solo propio | Sí — solo propio | Sí — cualquiera | `200` | Control de propiedad (*ownership*) en el servicio |
+| `PUT` | `/api/v1/loans/:id/accept` | No (`403`) | Sí — solo asignados | No (`403`) | `200` | Solo `INSTRUCTOR` y únicamente si el préstamo está asociado a su ID; si ya fue aceptado responde `409` |
+| `POST` | `/api/v1/incidents` | Sí | Sí | Sí | `201` | Los tres roles pueden reportar novedades |
+| `GET` | `/api/v1/incidents` | Sí | Sí | Sí | `200` | Los tres roles pueden consultar novedades |
+| `GET` | `/api/v1/incidents/:id` | Sí | Sí | Sí | `200` | Los tres roles pueden consultar el detalle |
+| `PATCH` | `/api/v1/incidents/:id/status` | Sí | No (`403`) | Sí | `200` | `ADMIN` o `GUARDA`; `INSTRUCTOR` recibe `403` |
+| `GET` | `/api/v1/dashboard/summary` | No (`403`) | Sí — respuesta `501` | Sí — respuesta `501` | `501` | Solo `ADMIN` e `INSTRUCTOR` pasan autorización; el controlador aún es un esqueleto y no implementa el resumen |
+
+*\*Los códigos `200`/`201` aplican cuando el usuario tiene permiso y los datos existen y son válidos.*
+
+### Credenciales y UUIDs de prueba de tu base local
+- **Admin:** `admin.sena@sena.edu.co` / `Sena2026*` — ID: `a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11`
+- **Guarda:** `guarda.seguridad@sena.edu.co` / `Sena2026*` — ID: `b1eebc99-9c0b-4ef8-bb6d-6bb9bd380b22`
+- **Instructor:** `instructor.ti@sena.edu.co` / `Sena2026*` — ID: `c2eebc99-9c0b-4ef8-bb6d-6bb9bd380c33`
+- **Sala 301:** ID: `83248f9b-86aa-4565-a14c-212cb80eaad9`
+
+---
+
+## Parte 2 · Preguntas de Sustentación según la Matriz (Con Thunder Client y Código)
+
+### Pregunta 1 · *"¿Por qué el Guarda NO puede guardar, editar ni mover equipos?"*
+
+#### 1. Cómo mostrarlo en Thunder Client
 1. **Inicia sesión como Guarda:**
    - `POST http://localhost:5000/api/v1/auth/login`
    - Body JSON: `{"email": "guarda.seguridad@sena.edu.co", "password": "Sena2026*"}`
@@ -69,46 +82,134 @@ Todos los endpoints (excepto `/api/v1/health` y `/api/v1/auth/login`) pasan prim
        ```
 3. **Compáralo con el Administrador:**
    - Haz login con `admin.sena@sena.edu.co` / `Sena2026*`.
-   - Pon ese token en **`Auth → Bearer`** de la misma petición `POST /api/v1/equipment` y cambia `roomId` por una sala que tenga cupo o un tipo como `MOUSE`. El **`ADMIN` sí pasa `authorize('ADMIN')`** y llega al servicio (`201` si cumple reglas, o `409` si la sala ya está en su capacidad máxima de 30 PCs).
+   - Pon ese token en **`Auth → Bearer`** de la misma petición `POST /api/v1/equipment` y cambia `tipo` a `"MOUSE"` (o usa una sala con cupo). El **`ADMIN` sí pasa `authorize('ADMIN')`** y llega al servicio (`201` si cumple reglas, o `409` si la sala ya está en su capacidad máxima de 30 PCs).
 
-### 2. Qué le muestras a la profe en el código
-1. **`src/routes/equipment.routes.ts`:**
-   ```ts
-   router.use(authenticate);
-   router.post('/', authorize('ADMIN'), validateEquipmentPayload, EquipmentController.createEquipment);
-   ```
-2. **`src/middlewares/auth.middleware.ts`:**
-   - Primero `authenticate` lee el JWT y deja en `req.user` el rol `'GUARDA'`.
-   - Luego `authorize('ADMIN')` ejecuta:
-     ```ts
-     if (!allowedRoles.includes(req.user.rol)) {
-       res.status(403).json({ success: false, error: 'No tienes permiso para realizar esta acción.' });
-       return;
-     }
-     ```
-   - Como `'ADMIN'` no incluye `'GUARDA'`, **responde `403` y corta la ejecución** (`return;`). No llama a `next()`, así que ni `validateEquipmentPayload` ni `EquipmentController.createEquipment` llegan a correr.
-3. **Doble barrera (Defensa en Profundidad):** Incluso dentro de `EquipmentService.createEquipment` (`src/services/equipment.service.ts`), el método `ensureRequester(requesterId, requesterRole, 'crear equipos')` vuelve a verificar que el usuario exista en BD, esté activo y sea `'ADMIN'`, lanzando `DomainError('FORBIDDEN', ...)` si alguien llamara al servicio sin pasar por el middleware.
+#### 2. Qué explicas en el código
+- En `src/routes/equipment.routes.ts`, las rutas de escritura (`POST /`, `PATCH /:id/status`, `PATCH /:id/move`, `PATCH /:id`) tienen **`authorize('ADMIN')`**.
+- `authenticate` (`src/middlewares/auth.middleware.ts`) coloca `{ id, email, rol: 'GUARDA' }` en `req.user`.
+- Luego `authorize('ADMIN')` comprueba `!['ADMIN'].includes(req.user.rol)`, responde **`403`** y hace `return;` sin llamar a `next()`.
+- Además, `EquipmentService` (`src/services/equipment.service.ts`) tiene una segunda barrera en `ensureRequester(..., 'crear equipos')` que vuelve a exigir rol `ADMIN` activo en BD.
 
 ---
 
-## Parte 3 · Otros Casos de Permisos y Reglas de Negocio para Demostrar
+### Pregunta 2 · *"¿Por qué el Guarda y el Instructor NO pueden listar ni crear usuarios, pero SÍ pueden hacer `PATCH /api/v1/users/:id`?"*
 
-| Qué quiere ver la profe | Método y URL en Thunder Client | Con qué rol probar | Qué responde y por qué |
-|---|---|---|---|
-| **Guarda no puede crear salas** | `POST /api/v1/rooms` | `GUARDA` | **`403`**: `authorize('ADMIN')` en `room.routes.ts` |
-| **Guarda sí puede poner sala en mantenimiento** | `PATCH /api/v1/rooms/<ID>/status` (`{"estado":"MANTENIMIENTO"}`) | `GUARDA` | **`200`**: `authorize('ADMIN', 'GUARDA')` lo permite |
-| **Instructor no puede cambiar estado de novedad** | `PATCH /api/v1/incidents/1/status` | `INSTRUCTOR` | **`403`**: `authorize('ADMIN', 'GUARDA')` en `incident.routes.ts` |
-| **Guarda no puede listar usuarios** | `GET /api/v1/users` | `GUARDA` | **`403`**: `authorize('ADMIN')` en `user.routes.ts` |
-| **Usuario edita el perfil de otro usuario** | `PATCH /api/v1/users/a0eebc99-...` | `GUARDA` | **`403`**: `UserService.updateUser` detecta `requesterId !== id` y exige `ADMIN` |
-| **Pedir más PCs de los disponibles** | `POST /api/v1/loans` (`"numeroPc": 999`) | `GUARDA` | **`409 CONFLICT`**: `LoanService.createLoan` cuenta PCs `OPERATIVO` y ve `30 < 999` |
-| **Crear préstamo en sala en mantenimiento** | `POST /api/v1/loans` | `GUARDA` | **`409 CONFLICT`**: `LoanService.createLoan` exige `room.estado === 'OPERATIVO'` |
-| **Novedad `CRITICA` bloquea el equipo** | `POST /api/v1/incidents` (`"prioridad": "CRITICA"`) | Cualquiera | **`201`**: `IncidentService` crea la novedad y cambia el equipo a `FUERA_DE_SERVICIO` |
-| **Resolver novedad sin solución** | `PATCH /api/v1/incidents/1/status` (`{"estado":"RESUELTA"}`) | `ADMIN` | **`400`**: `validateIncidentStatusPayload` / `IncidentService` exigen `solucion` |
-| **Reducir capacidad de sala por debajo de PCs instalados** | `PATCH /api/v1/rooms/<ID>` (`{"capacidadPcs": 5}`) | `ADMIN` | **`409 CONFLICT`**: `RoomService.updateRoom` cuenta los 30 PCs instalados (`5 < 30`) |
+#### 1. Cómo mostrarlo en Thunder Client
+1. **Con token de `GUARDA`:**
+   - `GET http://localhost:5000/api/v1/users` → **`403 Forbidden`** (solo `ADMIN`).
+   - `POST http://localhost:5000/api/v1/users` → **`403 Forbidden`** (solo `ADMIN`).
+   - `PATCH http://localhost:5000/api/v1/users/a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11` (ID del Admin) con Body `{"nombre": "Intento"}` → **`403 Forbidden`** (`"Se requiere una identidad autenticada con rol ADMIN."`).
+   - `PATCH http://localhost:5000/api/v1/users/b1eebc99-9c0b-4ef8-bb6d-6bb9bd380b22` (**su propio ID**) con Body `{"nombre": "Alberto Guarda"}` → **`200 OK`**.
+2. **Con token de `ADMIN`:**
+   - `GET /api/v1/users` → **`200 OK`** (lista todos).
+   - `PATCH /api/v1/users/b1eebc99-9c0b-4ef8-bb6d-6bb9bd380b22/active` o `/role` → **`200 OK`**.
+
+#### 2. Qué explicas en el código
+- En `src/routes/user.routes.ts`: `POST /`, `GET /`, `GET /:id`, `PATCH /:id/active` y `PATCH /:id/role` llevan `authorize('ADMIN')`.
+- Pero `PATCH /:id` lleva `authorize('ADMIN', 'GUARDA', 'INSTRUCTOR')` porque en `src/services/user.service.ts` (`updateUser`):
+  ```ts
+  if (requesterId.toLowerCase() !== id.toLowerCase()) {
+    await this.ensureAdminRequester(requesterId, requesterRole, 'editar otros usuarios');
+  }
+  ```
+  Es decir: **si editas tu propio ID te deja pasar** (y el DTO `IUpdateUserDTO` solo permite cambiar `nombre` y `email`, nunca `rol` ni `activo`); pero **si intentas editar a otro usuario**, exige que seas `ADMIN`.
 
 ---
 
-## Parte 4 · Cómo Viaja y Llega un Error en el Código
+### Pregunta 3 · *"¿Por qué el Guarda SÍ puede cambiar el estado de una sala (`PATCH /rooms/:id/status`), pero NO crear ni editar salas (`POST /rooms`, `PATCH /rooms/:id`), mientras el Instructor recibe `403` en ambos?"*
+
+#### 1. Cómo mostrarlo en Thunder Client
+1. **Con token de `GUARDA`:**
+   - `POST http://localhost:5000/api/v1/rooms` con `{"nombre":"Sala 999","bloque":"Bloque 9","capacidadPcs":20}` → **`403 Forbidden`**.
+   - `PATCH http://localhost:5000/api/v1/rooms/83248f9b-86aa-4565-a14c-212cb80eaad9/status` con `{"estado": "MANTENIMIENTO"}` → **`200 OK`** *(luego regrésala a `{"estado": "OPERATIVO"}` para poder seguir prestando esa sala)*.
+2. **Con token de `INSTRUCTOR`:**
+   - `PATCH http://localhost:5000/api/v1/rooms/83248f9b-86aa-4565-a14c-212cb80eaad9/status` con `{"estado": "MANTENIMIENTO"}` → **`403 Forbidden`**.
+   - `GET http://localhost:5000/api/v1/rooms` → **`200 OK`**.
+
+#### 2. Qué explicas en el código
+- En `src/routes/room.routes.ts`:
+  - `POST /` y `PATCH /:id` tienen `authorize('ADMIN')`.
+  - `PATCH /:id/status` tiene `authorize('ADMIN', 'GUARDA')` (porque el guarda en turno puede reportar/bloquear una sala en campo, mientras que solo `ADMIN` administra capacidad, nombre y bloque).
+  - `GET /` y `GET /:id` solo usan `router.use(authenticate)`, así los tres roles autenticados pueden consultarlas.
+
+---
+
+### Pregunta 4 · *"¿Por qué solo el Guarda crea préstamos y solo el Instructor asignado los acepta? ¿Cómo se evita la suplantación y la doble aceptación?"*
+
+#### 1. Cómo mostrarlo en Thunder Client
+1. **Un `INSTRUCTOR` o `ADMIN` intenta crear préstamo:**
+   - `POST http://localhost:5000/api/v1/loans` con Body `{"roomId":"83248f9b-86aa-4565-a14c-212cb80eaad9","instructorId":"c2eebc99-9c0b-4ef8-bb6d-6bb9bd380c33","numeroPc":5}` → **`403 Forbidden`** (`authorize('GUARDA')`).
+2. **El `GUARDA` intenta enviar `guardaId` falso en el JSON:**
+   - Si agregas `"guardaId": "otro-uuid"` en el body → **`400 Bad Request`** (`validateLoanPayload` solo permite `roomId`, `instructorId`, `numeroPc`).
+   - Cuando envía los 3 campos válidos, `LoanController.createLoan` toma **`guardaId: req.user.id`** directamente del token JWT.
+3. **El `GUARDA` pide más PCs de los disponibles (`999`):**
+   - `POST http://localhost:5000/api/v1/loans` con `"numeroPc": 999` → **`409 Conflict`** (`"No hay suficientes computadores operativos en el ambiente."`).
+4. **El `GUARDA` o `ADMIN` intenta aceptar un préstamo (`PUT /api/v1/loans/1/accept`):**
+   - Responde **`403 Forbidden`** (`authorize('INSTRUCTOR')`).
+5. **Un `INSTRUCTOR` diferente al asignado intenta aceptar (`PUT /api/v1/loans/1/accept`):**
+   - Pasa `authorize('INSTRUCTOR')`, pero en `LoanService.acceptLoan` llama `getLoanDetail(id, { instructorId })`, ve que `loan.instructorId !== req.user.id` y lanza `DomainError('FORBIDDEN')` → **`403 Forbidden`**.
+6. **El `INSTRUCTOR` asignado acepta dos veces:**
+   - Primera vez → **`200 OK`** (`estado: "APROBADO_Y_FIRMADO"`).
+   - Segunda vez → **`409 Conflict`** (`"El préstamo ya fue aceptado y no puede aceptarse nuevamente."`).
+
+---
+
+### Pregunta 5 · *"¿Por qué en `GET /loans/search` y `GET /loans/:id` el Guarda e Instructor solo ven sus préstamos y el Admin ve todos?"*
+
+#### Qué explicas en el código
+En `src/controllers/loan.controller.ts`:
+```ts
+const loans = await loanService.getLoans({
+  roomId,
+  ...(req.user?.rol === 'INSTRUCTOR' ? { instructorId: req.user.id } : {}),
+  ...(req.user?.rol === 'GUARDA' ? { guardaId: req.user.id } : {})
+});
+```
+- Si `req.user.rol === 'GUARDA'`, se filtra automáticamente por `guardaId: req.user.id`.
+- Si `req.user.rol === 'INSTRUCTOR'`, se filtra automáticamente por `instructorId: req.user.id`.
+- Si `req.user.rol === 'ADMIN'`, no se agrega filtro de usuario y `findAll` retorna todos los préstamos.
+- En `GET /api/v1/loans/:id`, `LoanController.getLoanById` pasa el mismo objeto de pertenencia a `LoanService.getLoanDetail`, que compara `loan.instructorId !== ownership.instructorId` o `loan.guardaId !== ownership.guardaId` y responde **`403 Forbidden`** si el préstamo no es suyo.
+
+---
+
+### Pregunta 6 · *"¿Por qué los 3 roles pueden crear/ver incidentes, pero el Instructor recibe `403` al cambiar su estado? ¿Y qué pasa si la prioridad es `CRITICA`?"*
+
+#### 1. Cómo mostrarlo en Thunder Client
+1. **Con token de `INSTRUCTOR`:**
+   - `POST http://localhost:5000/api/v1/incidents` con `{"equipmentId": "<UUID_EQUIPO>", "descripcion": "No enciende", "prioridad": "ALTA"}` → **`201 Created`**.
+   - `PATCH http://localhost:5000/api/v1/incidents/1/status` con `{"estado": "EN_PROCESO"}` → **`403 Forbidden`**.
+2. **Con token de `GUARDA` o `ADMIN`:**
+   - `PATCH http://localhost:5000/api/v1/incidents/1/status` con `{"estado": "EN_PROCESO"}` → **`200 OK`**.
+   - Si intentan pasar directo de `PENDIENTE` a `RESUELTA` → **`409 Conflict`** (la transición exige `PENDIENTE → EN_PROCESO → RESUELTA` con `solucion` obligatoria).
+3. **Si el incidente se crea con `"prioridad": "CRITICA"`:**
+   - `IncidentService.createIncident` (`src/services/incident.service.ts`) crea el incidente y automáticamente cambia el equipo en PostgreSQL a **`estado = 'FUERA_DE_SERVICIO'`**.
+
+#### 2. Qué explicas en el código
+- `src/routes/incident.routes.ts`: `POST /`, `GET /`, `GET /:id` tienen `authorize('ADMIN', 'GUARDA', 'INSTRUCTOR')`, mientras `PATCH /:id/status` tiene `authorize('ADMIN', 'GUARDA')`.
+
+---
+
+### Pregunta 7 · *"¿Por qué `GET /api/v1/dashboard/summary` da `403` al Guarda y `501` al Admin e Instructor?"*
+
+#### 1. Cómo mostrarlo en Thunder Client
+- `GET http://localhost:5000/api/v1/dashboard/summary` con token de `GUARDA` → **`403 Forbidden`**.
+- `GET http://localhost:5000/api/v1/dashboard/summary` con token de `ADMIN` o `INSTRUCTOR` → **`501 Not Implemented`** (`"El resumen del dashboard todavía no está implementado."`).
+
+#### 2. Qué explicas en el código
+- En `src/routes/dashboard.routes.ts`, el middleware `authorize('ADMIN', 'INSTRUCTOR')` corre **antes** que `DashboardController.getSummary`.
+- Por eso el `GUARDA` es rechazado con **`403`**, mientras que `ADMIN` e `INSTRUCTOR` sí tienen permiso de acceso y alcanzan el controlador esqueleto (`501`).
+
+---
+
+### Pregunta 8 · *"¿Por qué `/health` y `/auth/login` responden sin token, pero cualquier otra ruta sin token o con token alterado responde `401`?"*
+
+- En `src/app.ts`, `app.get('/api/v1/health', ...)` se registra antes de las rutas protegidas y sin `authenticate`.
+- En `src/routes/auth.routes.ts`, `POST /login` solo usa `validateLoginPayload` (si no, nadie podría iniciar sesión por primera vez), mientras `GET /me` sí usa `authenticate`.
+- En los routers de `users`, `rooms`, `equipment`, `loans`, `incidents` y `dashboard`, todos tienen `router.use(authenticate)` al inicio; si falta el header `Authorization: Bearer ...` o `verifyAccessToken()` falla por firma alterada o expiración (`900s`), `authenticate` responde **`401 Unauthorized`**.
+
+---
+
+## Parte 3 · Cómo Viaja y Llega un Error en el Código
 
 ```text
 PETICIÓN HTTP
@@ -135,25 +236,16 @@ PETICIÓN HTTP
                                                        JSON (400 / 401 / 403 / 404 / 409 / 500)
 ```
 
-### Dos formas en que se responde un error
-
-1. **Directo en el Middleware (sin `throw`):**  
-   `authenticate` (`401`), `authorize` (`403`), `validate*` (`400`) y el middleware 404 final en `src/app.ts` responden inmediatamente con `res.status(...).json(...)` y `return;`. No llegan ni al controlador ni al servicio.
-2. **Lanzado como `DomainError` o error de Prisma → `globalErrorHandler`:**
-   - **En los Servicios (`LoanService`, `UserService`, `RoomService`, `EquipmentService`, `IncidentService`, `AuthService`):** lanzan `throw new DomainError(code, message)`.
-   - **En los Repositorios Prisma (`Prisma*Repository`):** capturan códigos de PostgreSQL/Prisma y los traducen:
-     - `P2002` (dato único duplicado, ej. email, placa SENA o nombre de sala) → `DomainError('CONFLICT', ...)` (**`409`**).
-     - `P2003` / `P2004` (clave foránea inexistente o `CHECK` violado) → `DomainError('VALIDATION_ERROR', ...)` (**`400`**).
-     - `P2025` (registro no encontrado al actualizar) → devuelve `null` y el servicio lanza `DomainError('NOT_FOUND', ...)` (**`404`**).
-   - **¿Cómo llegan al manejador global?**  
-     En Express 5 (y con `try/catch { next(error); }`), cualquier error lanzado en un controlador `async` viaja hasta `globalErrorHandler` al final de `src/app.ts`, el cual traduce:
-     ```ts
-     const domainErrorStatus: Record<DomainError['code'], number> = {
-       VALIDATION_ERROR: 400,
-       UNAUTHORIZED: 401,
-       FORBIDDEN: 403,
-       NOT_FOUND: 404,
-       CONFLICT: 409
-     };
-     ```
-     Si el error es `entity.parse.failed` (JSON roto) devuelve `400`, y si es cualquier falla inesperada registra `console.error(err)` en el servidor y devuelve `500` genérico sin filtrar información interna.
+### Los 2 caminos de un error
+1. **Directo en Middleware (sin `throw`):** `authenticate` (`401`), `authorize` (`403`), `validate*` (`400`) y el manejador `404` final en `src/app.ts` responden `res.status(...).json(...)` y `return;`.
+2. **Excepción que viaja a `globalErrorHandler` (`src/middlewares/errorHandler.middleware.ts`):**
+   - Los servicios lanzan `throw new DomainError(codigo, mensaje)` (`src/errors/domain.error.ts`).
+   - Los repositorios Prisma convierten `P2002` (duplicado) → `CONFLICT` (`409`), `P2003`/`P2004` (FK/check) → `VALIDATION_ERROR` (`400`), `P2025` (no existe) → `null` (`NOT_FOUND` `404` en servicio).
+   - Express 5 (y `try/catch { next(error); }`) pasa el error al middleware final de 4 parámetros `globalErrorHandler(err, _req, res, next)`, que traduce:
+     - `VALIDATION_ERROR → 400`
+     - `UNAUTHORIZED → 401`
+     - `FORBIDDEN → 403`
+     - `NOT_FOUND → 404`
+     - `CONFLICT → 409`
+     - `entity.parse.failed` (JSON roto) → `400`
+     - Error inesperado → `console.error(err)` en servidor y `500` genérico al cliente sin exponer detalles internos.
