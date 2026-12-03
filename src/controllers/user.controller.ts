@@ -1,46 +1,128 @@
 import { Request, Response } from 'express';
+import { isUserRole, type UserRole } from '../auth/roles';
+import { userService } from '../container';
+import {
+  IChangeUserRoleDTO,
+  ICreateUserDTO,
+  IUpdateUserActiveDTO,
+  IUpdateUserDTO
+} from '../dtos/user.dto';
+import { DomainError } from '../errors/domain.error';
+import { UserFilters } from '../repositories/user.repository';
 
 export class UserController {
-  public static getUsers = (req: Request, res: Response): void => {
-    // TODO: llamar al servicio y responder con el listado de usuarios.
-    res.status(501).json({
-      success: false,
-      message: 'El listado de usuarios todavía no está implementado.'
-    });
+  public static createUser = async (
+    req: Request<Record<string, string>, unknown, ICreateUserDTO>,
+    res: Response
+  ): Promise<void> => {
+    const user = await userService.createUser(
+      req.body,
+      req.user?.id,
+      req.user?.rol
+    );
+    res.status(201).json({ success: true, data: user });
   };
 
-  public static createUser = (req: Request, res: Response): void => {
-    // TODO: llamar al servicio con req.body (admin, guarda o instructor) y responder 201.
-    res.status(501).json({
-      success: false,
-      message: 'El registro de usuarios todavía no está implementado.'
-    });
+  public static getUsers = async (
+    req: Request,
+    res: Response
+  ): Promise<void> => {
+    const { rol, activo, nombre, email } = req.query;
+
+    if (rol !== undefined && !isUserRole(rol)) {
+      throw new DomainError(
+        'VALIDATION_ERROR',
+        'El filtro rol debe ser ADMIN, GUARDA o INSTRUCTOR.'
+      );
+    }
+
+    if (
+      activo !== undefined &&
+      (typeof activo !== 'string' ||
+        (activo !== 'true' && activo !== 'false'))
+    ) {
+      throw new DomainError(
+        'VALIDATION_ERROR',
+        'El filtro activo debe ser true o false.'
+      );
+    }
+
+    if (nombre !== undefined && typeof nombre !== 'string') {
+      throw new DomainError(
+        'VALIDATION_ERROR',
+        'El filtro nombre debe ser un texto.'
+      );
+    }
+
+    if (typeof nombre === 'string' && nombre.trim().length > 150) {
+      throw new DomainError(
+        'VALIDATION_ERROR',
+        'El filtro nombre no puede superar los 150 caracteres.'
+      );
+    }
+
+    if (email !== undefined && typeof email !== 'string') {
+      throw new DomainError(
+        'VALIDATION_ERROR',
+        'El filtro email debe ser un texto.'
+      );
+    }
+
+    const filters: UserFilters = {
+      rol: rol as UserRole | undefined,
+      activo: activo === undefined ? undefined : activo === 'true',
+      nombre,
+      email
+    };
+
+    const users = await userService.getUsers(filters);
+    res.status(200).json({ success: true, data: users });
   };
 
-  public static getUserById = (req: Request, res: Response): void => {
-    const { id } = req.params;
-    // TODO: pasar id a la operación de consulta y responder con el usuario encontrado.
-    res.status(501).json({
-      success: false,
-      message: `La consulta del usuario ${id} todavía no está implementada.`
-    });
+  public static getUserById = async (
+    req: Request<{ id: string }>,
+    res: Response
+  ): Promise<void> => {
+    const user = await userService.getUserDetail(req.params.id);
+    res.status(200).json({ success: true, data: user });
   };
 
-  public static updateUser = (req: Request, res: Response): void => {
-    const { id } = req.params;
-    // TODO: aplicar los campos recibidos en req.body (rol o estado de cuenta) sin exigir el objeto completo.
-    res.status(501).json({
-      success: false,
-      message: `La actualización parcial del usuario ${id} todavía no está implementada.`
-    });
+  public static updateUser = async (
+    req: Request<{ id: string }, unknown, IUpdateUserDTO>,
+    res: Response
+  ): Promise<void> => {
+    const user = await userService.updateUser(
+      req.params.id,
+      req.body,
+      req.user?.id,
+      req.user?.rol
+    );
+    res.status(200).json({ success: true, data: user });
   };
 
-  public static deleteUser = (req: Request, res: Response): void => {
-    const { id } = req.params;
-    // TODO: marcar el usuario como inactivo (eliminación lógica) en lugar de borrarlo.
-    res.status(501).json({
-      success: false,
-      message: `La eliminación lógica del usuario ${id} todavía no está implementada.`
-    });
+  public static setUserActive = async (
+    req: Request<{ id: string }, unknown, IUpdateUserActiveDTO>,
+    res: Response
+  ): Promise<void> => {
+    const user = await userService.setUserActive(
+      req.params.id,
+      req.body.activo,
+      req.user?.id,
+      req.user?.rol
+    );
+    res.status(200).json({ success: true, data: user });
+  };
+
+  public static changeUserRole = async (
+    req: Request<{ id: string }, unknown, IChangeUserRoleDTO>,
+    res: Response
+  ): Promise<void> => {
+    const user = await userService.changeUserRole(
+      req.user?.id,
+      req.user?.rol,
+      req.params.id,
+      req.body.rol
+    );
+    res.status(200).json({ success: true, data: user });
   };
 }

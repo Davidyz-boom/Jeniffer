@@ -1,28 +1,93 @@
-import { Request, Response } from 'express';
+import { NextFunction, Request, Response } from 'express';
+import { incidentService } from '../container';
+import {
+  ICreateIncidentDTO,
+  IUpdateIncidentStatusDTO,
+  IncidentPriority,
+  IncidentStatus
+} from '../dtos/incident.dto';
+import { DomainError } from '../errors/domain.error';
+import { IncidentFilters } from '../repositories/incident.repository';
 
 export class IncidentController {
-  public static createIncident = (req: Request, res: Response): void => {
-    // TODO: llamar al servicio con req.body (equipo o ambiente asociado) y responder 201.
-    res.status(501).json({
-      success: false,
-      message: 'El reporte de novedades todavía no está implementado.'
-    });
+  public static createIncident = async (
+    req: Request<Record<string, string>, unknown, ICreateIncidentDTO>,
+    res: Response,
+    next: NextFunction
+  ): Promise<void> => {
+    try {
+      if (!req.user) {
+        throw new DomainError(
+          'UNAUTHORIZED',
+          'Debes iniciar sesión para continuar.'
+        );
+      }
+      const incident = await incidentService.createIncident(
+        req.body,
+        req.user.id
+      );
+      res.status(201).json({ success: true, data: incident });
+    } catch (error) {
+      next(error);
+    }
   };
 
-  public static getIncidents = (req: Request, res: Response): void => {
-    // TODO: llamar al servicio y responder con el historial de novedades.
-    res.status(501).json({
-      success: false,
-      message: 'El historial de novedades todavía no está implementado.'
-    });
+  public static getIncidents = async (
+    req: Request<
+      Record<string, string>,
+      unknown,
+      unknown,
+      { estado?: string; prioridad?: string; equipmentId?: string }
+    >,
+    res: Response,
+    next: NextFunction
+  ): Promise<void> => {
+    try {
+      const filters: IncidentFilters = {
+        estado: req.query.estado as IncidentStatus | undefined,
+        prioridad: req.query.prioridad as IncidentPriority | undefined,
+        equipmentId: req.query.equipmentId
+      };
+      const incidents = await incidentService.getIncidents(filters);
+      res.status(200).json({ success: true, data: incidents });
+    } catch (error) {
+      next(error);
+    }
   };
 
-  public static updateIncident = (req: Request, res: Response): void => {
-    const { id } = req.params;
-    // TODO: aplicar el nuevo estado recibido en req.body (pendiente, en proceso o resuelto).
-    res.status(501).json({
-      success: false,
-      message: `La actualización parcial de la novedad ${id} todavía no está implementada.`
-    });
+  public static getIncidentById = async (
+    req: Request<{ id: string }>,
+    res: Response,
+    next: NextFunction
+  ): Promise<void> => {
+    try {
+      const incident = await incidentService.getIncidentDetail(req.params.id);
+      res.status(200).json({ success: true, data: incident });
+    } catch (error) {
+      next(error);
+    }
+  };
+
+  public static updateIncidentStatus = async (
+    req: Request<{ id: string }, unknown, IUpdateIncidentStatusDTO>,
+    res: Response,
+    next: NextFunction
+  ): Promise<void> => {
+    try {
+      if (!req.user) {
+        throw new DomainError(
+          'UNAUTHORIZED',
+          'Debes iniciar sesión para continuar.'
+        );
+      }
+      const incident = await incidentService.changeStatus(
+        req.params.id,
+        req.body,
+        req.user.id
+      );
+      res.status(200).json({ success: true, data: incident });
+    } catch (error) {
+      next(error);
+    }
   };
 }

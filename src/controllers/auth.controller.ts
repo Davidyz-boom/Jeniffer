@@ -1,7 +1,7 @@
 import { NextFunction, Request, Response } from 'express';
-import { DomainError } from '../errors/domain.error';
-import { authService } from '../auth-container';
+import { authService } from '../container';
 import { LoginDTO } from '../dtos/auth.dto';
+import { DomainError } from '../errors/domain.error';
 
 export class AuthController {
   public static login = async (
