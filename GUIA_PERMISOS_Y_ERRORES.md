@@ -1,194 +1,159 @@
-# 🛡️ Guía Detallada: Permisos de Usuarios (RBAC), Módulos y Recorrido de Errores
+# 🛡️ Guía Detallada: Permisos (RBAC), Reglas de Negocio y Recorrido de Errores
 
-Este documento explica **exactamente qué puede hacer cada rol en todos los módulos de ControlLabs** (`auth`, `loans`, `users`, `environments`, `equipment`, `incidents`, `dashboard`), **por qué sale cada error en Thunder Client** y **cómo viaja el error línea por línea en el código**.
-
----
-
-## Parte 1 · Permisos de los Diferentes Usuarios (`ADMIN`, `GUARDA`, `INSTRUCTOR`)
-
-### 1.1 ¿Dónde nacen los roles y cómo sabe la API quién eres?
-
-1. **En PostgreSQL (`bd.sql` y `users.rol`):**  
-   Solo existen tres roles válidos: `'ADMIN'`, `'GUARDA'` e `'INSTRUCTOR'`.
-2. **En TypeScript (`src/auth/roles.ts`):**
-   ```ts
-   export const USER_ROLES = ['ADMIN', 'GUARDA', 'INSTRUCTOR'] as const;
-   export type UserRole = (typeof USER_ROLES)[number];
-   ```
-3. **En el Token JWT (`src/services/auth.service.ts` + `src/auth/jwt.ts`):**  
-   Al hacer `POST /api/v1/auth/login`, el backend consulta PostgreSQL y firma un JWT con tu `id` (`sub`), `email` y `rol`.  
-   Por eso **el rol nunca se confía desde el body**: sale siempre del JWT verificado que `authenticate` coloca en `req.user`.
+Esta guía explica **exactamente qué puede y qué no puede hacer cada rol en todos los módulos reales de ControlLabs** (`auth`, `users`, `rooms`, `equipment`, `loans`, `incidents`, `dashboard`), **por qué aparece cada error en Thunder Client** y **cómo viaja el error por el código**.
 
 ---
 
-### 1.2 Matriz Completa de Permisos por Módulo y Rol
+## Parte 1 · Matriz Real de Permisos por Módulo y Rol
 
-| Módulo / Endpoint | Sin token | `GUARDA` | `INSTRUCTOR` | `ADMIN` | Regla en el router |
-|---|:---:|:---:|:---:|:---:|---|
-| `GET /api/v1/health` | ✅ `200` | ✅ `200` | ✅ `200` | ✅ `200` | Público (`src/app.ts`) |
-| `POST /api/v1/auth/login` | ✅ `200` | ✅ `200` | ✅ `200` | ✅ `200` | Público (`auth.routes.ts`) |
-| `GET /api/v1/auth/me` | ❌ `401` | ✅ Su perfil | ✅ Su perfil | ✅ Su perfil | `authenticate` |
-| **Préstamos (`loan.routes.ts`)** | | | | | |
-| `POST /api/v1/loans` | ❌ `401` | ✅ Crea (`201`) | ❌ **`403`** | ❌ **`403`** | `authorize('GUARDA')` |
-| `GET /api/v1/loans/search` | ❌ `401` | ✅ Solo los suyos | ✅ Solo los suyos | ✅ Todos | `authorize('ADMIN','GUARDA','INSTRUCTOR')` + filtro |
-| `GET /api/v1/loans/:id` | ❌ `401` | ✅ Solo si es suyo (`403` si ajeno) | ✅ Solo si es suyo (`403` si ajeno) | ✅ Todos | `LoanService.getLoanDetail` |
-| `PUT /api/v1/loans/:id/accept` | ❌ `401` | ❌ **`403`** | ✅ Solo si es asignado a él (`200` / `403` si ajeno) | ❌ **`403`** | `authorize('INSTRUCTOR')` + ownership |
-| **Equipos (`equipment.routes.ts`)** | | | | | |
-| `GET /api/v1/equipment` | ❌ `401` | ✅ Pasa al controlador (`501`) | ✅ Pasa (`501`) | ✅ Pasa (`501`) | `authorize('ADMIN','GUARDA','INSTRUCTOR')` |
-| `POST /api/v1/equipment` | ❌ `401` | ❌ **`403`** | ❌ **`403`** | ✅ Pasa al controlador (`501`) | `authorize('ADMIN')` |
-| `PATCH /api/v1/equipment/:id` | ❌ `401` | ❌ **`403`** | ❌ **`403`** | ✅ Pasa al controlador (`501`) | `authorize('ADMIN')` |
-| **Ambientes (`environment.routes.ts`)** | | | | | |
-| `GET /api/v1/environments` | ❌ `401` | ✅ Pasa (`501`) | ✅ Pasa (`501`) | ✅ Pasa (`501`) | `authorize('ADMIN','GUARDA','INSTRUCTOR')` |
-| `POST /api/v1/environments` | ❌ `401` | ❌ **`403`** | ❌ **`403`** | ✅ Pasa (`501`) | `authorize('ADMIN')` |
-| `PATCH /api/v1/environments/:id` | ❌ `401` | ❌ **`403`** | ❌ **`403`** | ✅ Pasa (`501`) | `authorize('ADMIN')` |
-| **Usuarios (`user.routes.ts`)** | | | | | |
-| `GET / POST / PATCH / DELETE /api/v1/users*` | ❌ `401` | ❌ **`403`** | ❌ **`403`** | ✅ Pasa (`501`) | `authorize('ADMIN')` |
-| **Novedades (`incident.routes.ts`)** | | | | | |
-| `POST /api/v1/incidents` y `GET /api/v1/incidents` | ❌ `401` | ✅ Pasa (`501`) | ✅ Pasa (`501`) | ✅ Pasa (`501`) | `authorize('ADMIN','GUARDA','INSTRUCTOR')` |
-| `PATCH /api/v1/incidents/:id` | ❌ `401` | ❌ **`403`** | ❌ **`403`** | ✅ Pasa (`501`) | `authorize('ADMIN')` |
-| **Dashboard (`dashboard.routes.ts`)** | | | | | |
-| `GET /api/v1/dashboard/summary` | ❌ `401` | ❌ **`403`** | ✅ Pasa (`501`) | ✅ Pasa (`501`) | `authorize('ADMIN','INSTRUCTOR')` |
+Todos los endpoints (excepto `/api/v1/health` y `/api/v1/auth/login`) pasan primero por **`authenticate`** (`src/middlewares/auth.middleware.ts`), así que sin token o con token alterado siempre responden **`401 Unauthorized`**.
 
-> **Nota sobre el `501`:** En `users`, `environments`, `equipment`, `incidents` y `dashboard`, sus controladores todavía responden `501 Not Implemented` porque sus servicios y repositorios no se han implementado aún. Pero **la seguridad JWT + RBAC (`401` y `403`) ya se ejecuta antes de entrar al controlador**. Por eso si un `GUARDA` intenta guardar un equipo, recibe **`403 Forbidden`** inmediatamente; y si un `ADMIN` lo intenta, pasa el filtro RBAC y llega al controlador (`501`).
+| Módulo / Endpoint | `GUARDA` | `INSTRUCTOR` | `ADMIN` | Qué valida en el código |
+|---|:---:|:---:|:---:|---|
+| **`/api/v1/auth`** | | | | |
+| `POST /login` | ✅ `200` | ✅ `200` | ✅ `200` | Público (`validateLoginPayload` + `AuthService.login`) |
+| `GET /me` | ✅ `200` | ✅ `200` | ✅ `200` | `authenticate` (devuelve `req.user`) |
+| **`/api/v1/users` (`user.routes.ts`)** | | | | |
+| `POST /` (crear usuario) | ❌ **`403`** | ❌ **`403`** | ✅ `201` | `authorize('ADMIN')` + `UserService.createUser` |
+| `GET /` y `GET /:id` | ❌ **`403`** | ❌ **`403`** | ✅ `200` | `authorize('ADMIN')` |
+| `PATCH /:id` (editar perfil) | ✅ Solo su ID (`403` si es otro) | ✅ Solo su ID (`403` si es otro) | ✅ Cualquiera | `UserService.updateUser` valida `requesterId !== id` |
+| `PATCH /:id/active` y `PATCH /:id/role` | ❌ **`403`** | ❌ **`403`** | ✅ `200` | `authorize('ADMIN')` + `UserService.ensureAdminRequester` |
+| **`/api/v1/rooms` (`room.routes.ts`)** | | | | |
+| `GET /` y `GET /:id` | ✅ `200` | ✅ `200` | ✅ `200` | `authenticate` (cualquier rol logueado consulta) |
+| `POST /` y `PATCH /:id` | ❌ **`403`** | ❌ **`403`** | ✅ `201`/`200` | `authorize('ADMIN')` + `RoomService.ensureRequester` |
+| `PATCH /:id/status` | ✅ `200` | ❌ **`403`** | ✅ `200` | `authorize('ADMIN', 'GUARDA')` |
+| **`/api/v1/equipment` (`equipment.routes.ts`)** | | | | |
+| `GET /` y `GET /:id` | ✅ `200` | ✅ `200` | ✅ `200` | `authenticate` (cualquier rol logueado consulta) |
+| `POST /` (crear equipo) | ❌ **`403`** | ❌ **`403`** | ✅ `201` | `authorize('ADMIN')` + `EquipmentService` |
+| `PATCH /:id`, `/:id/status`, `/:id/move` | ❌ **`403`** | ❌ **`403`** | ✅ `200` | `authorize('ADMIN')` + valida préstamos vigentes (`409`) |
+| **`/api/v1/loans` (`loan.routes.ts`)** | | | | |
+| `POST /` (registrar préstamo) | ✅ `201` | ❌ **`403`** | ❌ **`403`** | `authorize('GUARDA')` + capacidad/estado de sala/PCs |
+| `GET /search` y `GET /:id` | ✅ Solo los suyos (`403` si ajeno) | ✅ Solo los suyos (`403` si ajeno) | ✅ Todos | Filtro y ownership en `LoanController` + `LoanService` |
+| `PUT /:id/accept` | ❌ **`403`** | ✅ Solo asignados (`200` / `403` si ajeno) | ❌ **`403`** | `authorize('INSTRUCTOR')` + ownership + `409` si ya aceptado |
+| **`/api/v1/incidents` (`incident.routes.ts`)** | | | | |
+| `POST /` (reportar novedad) | ✅ `201` | ✅ `201` | ✅ `201` | `authorize('ADMIN', 'GUARDA', 'INSTRUCTOR')` |
+| `GET /` y `GET /:id` | ✅ `200` | ✅ `200` | ✅ `200` | `authorize('ADMIN', 'GUARDA', 'INSTRUCTOR')` |
+| `PATCH /:id/status` | ✅ `200` | ❌ **`403`** | ✅ `200` | `authorize('ADMIN', 'GUARDA')` + máquina de estados |
+| **`/api/v1/dashboard` (`dashboard.routes.ts`)** | | | | |
+| `GET /summary` | ❌ **`403`** | ✅ `501` | ✅ `501` | `authorize('ADMIN', 'INSTRUCTOR')` (esqueleto `501`) |
 
 ---
 
-## Parte 2 · Caso Práctico de Sustentación en Thunder Client (Ej. *"¿Por qué el Guarda no puede guardar equipos?"*)
+## Parte 2 · Pregunta Típica en Thunder Client: *"¿Por qué el Guarda NO puede guardar equipos?"*
 
-Si la profesora pregunta: **"Muéstrame en Thunder Client por qué el guarda no puede guardar equipos y enséñame en el código dónde ocurre ese error"**, haces esto:
-
-### Paso 1 · En Thunder Client
-1. Haz login como **Guarda** (`POST http://localhost:5000/api/v1/auth/login` con `guarda.seguridad@sena.edu.co` y `Sena2026*`) y copia el `accessToken` (sin `"accessToken": "`).
-2. Crea una petición **`POST http://localhost:5000/api/v1/equipment`**.
-3. En **`Auth → Bearer`**, pega el token del **Guarda**.
-4. En **`Body → JSON`**, pon por ejemplo:
-   ```json
-   {
-     "placaSena": "SENA-PC-999",
-     "codigoActivo": "ACT-PC-999",
-     "tipo": "COMPUTADOR",
-     "roomId": "83248f9b-86aa-4565-a14c-212cb80eaad9"
-   }
-   ```
-5. Dale **`Send`** → Thunder Client muestra:
-   - **Status:** **`403 Forbidden`**
-   - **Respuesta JSON:**
+### 1. Cómo mostrarlo en Thunder Client
+1. **Inicia sesión como Guarda:**
+   - `POST http://localhost:5000/api/v1/auth/login`
+   - Body JSON: `{"email": "guarda.seguridad@sena.edu.co", "password": "Sena2026*"}`
+   - Copia el texto de `accessToken` (solo desde `eyJ...` hasta el final, **sin** `"accessToken": "`).
+2. **Intenta crear un equipo como Guarda:**
+   - `POST http://localhost:5000/api/v1/equipment`
+   - Pestaña **`Auth → Bearer`**: pega el token del Guarda.
+   - Pestaña **`Body → JSON`**:
      ```json
      {
-       "success": false,
-       "error": "No tienes permiso para realizar esta acción."
+       "placaSena": "SENA-PC-TEST-1",
+       "codigoActivo": "ACT-PC-TEST-1",
+       "tipo": "COMPUTADOR",
+       "roomId": "83248f9b-86aa-4565-a14c-212cb80eaad9"
      }
      ```
-6. *(Opcional para demostrar contraste)*: Inicia sesión con `admin.sena@sena.edu.co` (`Sena2026*`), pega el token del **ADMIN** en esa misma petición `POST /api/v1/equipment` y dale **`Send`** → pasa el RBAC y llega al controlador (`501`, `"El registro de equipos todavía no está implementado."`).
+   - Pulsa **`Send`** → Thunder Client responde:
+     - **Status:** **`403 Forbidden`**
+     - **JSON:**
+       ```json
+       {
+         "success": false,
+         "error": "No tienes permiso para realizar esta acción."
+       }
+       ```
+3. **Compáralo con el Administrador:**
+   - Haz login con `admin.sena@sena.edu.co` / `Sena2026*`.
+   - Pon ese token en **`Auth → Bearer`** de la misma petición `POST /api/v1/equipment` y cambia `roomId` por una sala que tenga cupo o un tipo como `MOUSE`. El **`ADMIN` sí pasa `authorize('ADMIN')`** y llega al servicio (`201` si cumple reglas, o `409` si la sala ya está en su capacidad máxima de 30 PCs).
 
-### Paso 2 · ¿Qué le muestras en el código a la profesora?
-El recorrido exacto línea por línea:
-
-1. **`src/routes/index.ts`**: dirige `/equipment` hacia `equipmentRoutes`.
-2. **`src/routes/equipment.routes.ts`**:
+### 2. Qué le muestras a la profe en el código
+1. **`src/routes/equipment.routes.ts`:**
    ```ts
    router.use(authenticate);
-   router.post('/', authorize('ADMIN'), EquipmentController.createEquipment);
+   router.post('/', authorize('ADMIN'), validateEquipmentPayload, EquipmentController.createEquipment);
    ```
-3. **`src/middlewares/auth.middleware.ts` → `authenticate`**:
-   - Lee el header `Authorization: Bearer <token>`.
-   - Llama `verifyAccessToken(token)` (`src/auth/jwt.ts`) y coloca en `req.user`:
+2. **`src/middlewares/auth.middleware.ts`:**
+   - Primero `authenticate` lee el JWT y deja en `req.user` el rol `'GUARDA'`.
+   - Luego `authorize('ADMIN')` ejecuta:
      ```ts
-     { id: 'b1eebc99-9c0b-4ef8-bb6d-6bb9bd380b22', email: 'guarda.seguridad@sena.edu.co', rol: 'GUARDA' }
+     if (!allowedRoles.includes(req.user.rol)) {
+       res.status(403).json({ success: false, error: 'No tienes permiso para realizar esta acción.' });
+       return;
+     }
      ```
-   - Llama `next()`.
-4. **`src/middlewares/auth.middleware.ts` → `authorize('ADMIN')`**:
-   ```ts
-   if (!allowedRoles.includes(req.user.rol)) {
-     res.status(403).json({ success: false, error: 'No tienes permiso para realizar esta acción.' });
-     return;
-   }
-   ```
-   - Como `allowedRoles` es `['ADMIN']` y `req.user.rol` es `'GUARDA'`, `!['ADMIN'].includes('GUARDA')` es **`true`**.
-   - Ejecuta `res.status(403).json(...)` y `return;`. **Nunca llama a `next()`**, así que `EquipmentController.createEquipment` ni siquiera se ejecuta.
+   - Como `'ADMIN'` no incluye `'GUARDA'`, **responde `403` y corta la ejecución** (`return;`). No llama a `next()`, así que ni `validateEquipmentPayload` ni `EquipmentController.createEquipment` llegan a correr.
+3. **Doble barrera (Defensa en Profundidad):** Incluso dentro de `EquipmentService.createEquipment` (`src/services/equipment.service.ts`), el método `ensureRequester(requesterId, requesterRole, 'crear equipos')` vuelve a verificar que el usuario exista en BD, esté activo y sea `'ADMIN'`, lanzando `DomainError('FORBIDDEN', ...)` si alguien llamara al servicio sin pasar por el middleware.
 
 ---
 
-### Otros ejemplos rápidos en Thunder Client para la profe
+## Parte 3 · Otros Casos de Permisos y Reglas de Negocio para Demostrar
 
-| Pregunta de la profe | Petición en Thunder Client | Token a usar | Status esperado | Archivo donde se bloquea |
-|---|---|---|---:|---|
-| *"¿Qué pasa si nadie inicia sesión?"* | `POST /api/v1/equipment` (o cualquier ruta protegida) | `Auth → None` | **`401 Unauthorized`** | `authenticate` (`auth.middleware.ts`) |
-| *"¿Qué pasa si alteran el token?"* | `GET /api/v1/loans/search` | `Bearer` con última letra cambiada | **`401 Unauthorized`** | `verifyAccessToken` (`jwt.ts`) → `catch` de `authenticate` |
-| *"¿El Guarda puede crear un usuario?"* | `POST /api/v1/users` | Token de `GUARDA` | **`403 Forbidden`** | `authorize('ADMIN')` en `user.routes.ts` |
-| *"¿El Guarda puede crear una sala?"* | `POST /api/v1/environments` | Token de `GUARDA` | **`403 Forbidden`** | `authorize('ADMIN')` en `environment.routes.ts` |
-| *"¿El Guarda puede ver el Dashboard?"* | `GET /api/v1/dashboard/summary` | Token de `GUARDA` | **`403 Forbidden`** | `authorize('ADMIN', 'INSTRUCTOR')` en `dashboard.routes.ts` |
-| *"¿El Instructor puede crear un préstamo?"* | `POST /api/v1/loans` | Token de `INSTRUCTOR` | **`403 Forbidden`** | `authorize('GUARDA')` en `loan.routes.ts` |
-| *"¿El Guarda puede aceptar su propio préstamo?"* | `PUT /api/v1/loans/1/accept` | Token de `GUARDA` | **`403 Forbidden`** | `authorize('INSTRUCTOR')` en `loan.routes.ts` |
-| *"¿Otro instructor puede aceptar el préstamo de Diana?"* | `PUT /api/v1/loans/1/accept` | Token de otro `INSTRUCTOR` | **`403 Forbidden`** | `LoanService.getLoanDetail` (`ownership.instructorId !== loan.instructorId`) |
+| Qué quiere ver la profe | Método y URL en Thunder Client | Con qué rol probar | Qué responde y por qué |
+|---|---|---|---|
+| **Guarda no puede crear salas** | `POST /api/v1/rooms` | `GUARDA` | **`403`**: `authorize('ADMIN')` en `room.routes.ts` |
+| **Guarda sí puede poner sala en mantenimiento** | `PATCH /api/v1/rooms/<ID>/status` (`{"estado":"MANTENIMIENTO"}`) | `GUARDA` | **`200`**: `authorize('ADMIN', 'GUARDA')` lo permite |
+| **Instructor no puede cambiar estado de novedad** | `PATCH /api/v1/incidents/1/status` | `INSTRUCTOR` | **`403`**: `authorize('ADMIN', 'GUARDA')` en `incident.routes.ts` |
+| **Guarda no puede listar usuarios** | `GET /api/v1/users` | `GUARDA` | **`403`**: `authorize('ADMIN')` en `user.routes.ts` |
+| **Usuario edita el perfil de otro usuario** | `PATCH /api/v1/users/a0eebc99-...` | `GUARDA` | **`403`**: `UserService.updateUser` detecta `requesterId !== id` y exige `ADMIN` |
+| **Pedir más PCs de los disponibles** | `POST /api/v1/loans` (`"numeroPc": 999`) | `GUARDA` | **`409 CONFLICT`**: `LoanService.createLoan` cuenta PCs `OPERATIVO` y ve `30 < 999` |
+| **Crear préstamo en sala en mantenimiento** | `POST /api/v1/loans` | `GUARDA` | **`409 CONFLICT`**: `LoanService.createLoan` exige `room.estado === 'OPERATIVO'` |
+| **Novedad `CRITICA` bloquea el equipo** | `POST /api/v1/incidents` (`"prioridad": "CRITICA"`) | Cualquiera | **`201`**: `IncidentService` crea la novedad y cambia el equipo a `FUERA_DE_SERVICIO` |
+| **Resolver novedad sin solución** | `PATCH /api/v1/incidents/1/status` (`{"estado":"RESUELTA"}`) | `ADMIN` | **`400`**: `validateIncidentStatusPayload` / `IncidentService` exigen `solucion` |
+| **Reducir capacidad de sala por debajo de PCs instalados** | `PATCH /api/v1/rooms/<ID>` (`{"capacidadPcs": 5}`) | `ADMIN` | **`409 CONFLICT`**: `RoomService.updateRoom` cuenta los 30 PCs instalados (`5 < 30`) |
 
 ---
 
-## Parte 3 · ¿Cómo Viaja y Llega un Error en el Código?
-
-En nuestra API existen **dos caminos** por los que una petición termina en error:
+## Parte 4 · Cómo Viaja y Llega un Error en el Código
 
 ```text
 PETICIÓN HTTP
    │
    ▼
-[requestLogger] ──▶ [express.json()] ──(JSON roto)─────────────────────────┐
-   │                                                                       │
-   ▼                                                                       │
-[Router /api/v1]                                                           │
-   ├──▶ [authenticate] ──(sin token / token malo)──▶ res.status(401)       │
-   ├──▶ [authorize]    ──(rol no permitido)────────▶ res.status(403)       │
-   ├──▶ [validate*]    ──(body/id/query inválido)──▶ res.status(400)       │
-   │                                                                       │
-   ▼                                                                       │
-[Controller] ──▶ [Service] ──▶ [Repository / Prisma]                       │
-   │                  │                │                                   │
-   │     throw new DomainError(...) o error SQL                            │
-   │                  │                │                                   │
-   └────── catch (error) { next(error); } ─────────────────────────────────┤
-                                                                           ▼
-                                                   [globalErrorHandler(err, req, res, next)]
-                                                                   │
-                                                                   ▼
-                                                   Respuesta JSON (400 / 401 / 403 / 404 / 409 / 500)
+[requestLogger] ──▶ [express.json()] ──(JSON malformado)───────────────────────┐
+   │                                                                           │
+   ▼                                                                           │
+[Router /api/v1/*]                                                             │
+   ├──▶ [authenticate] ──(sin token / token alterado o expirado)──▶ 401        │
+   ├──▶ [authorize]    ──(rol no permitido)──────────────────────▶ 403        │
+   ├──▶ [validate*]    ──(DTO, :id o ?query inválido)────────────▶ 400        │
+   │                                                                           │
+   ▼                                                                           │
+[Controller] ──▶ [Service] ──▶ [PrismaRepository]                              │
+   │                  │                │                                       │
+   │     throw new DomainError(...)   (P2002->409, P2003->400, P2025->404)     │
+   │                  │                │                                       │
+   └────── next(error) / rechazo async (Express 5) ────────────────────────────┤
+                                                                               ▼
+                                                       [globalErrorHandler(err, req, res, next)]
+                                                                       │
+                                                                       ▼
+                                                       JSON (400 / 401 / 403 / 404 / 409 / 500)
 ```
 
----
+### Dos formas en que se responde un error
 
-### Camino A · Errores que se cortan en el Middleware (sin `throw`)
-
-Estos middlewares validan antes de entrar al controlador. Cuando fallan, **responden directamente con `res.status(...).json(...)` y hacen `return;` sin llamar a `next()`**:
-
-1. **Sin token o token alterado (`401`):** `authenticate` en `src/middlewares/auth.middleware.ts`.
-2. **Rol sin permiso (`403`):** `authorize` en `src/middlewares/auth.middleware.ts`.
-3. **Formato de entrada inválido (`400`):**
-   - `validateLoginPayload` (`src/middlewares/validateAuth.middleware.ts`): falta `email`/`password`, hay campos extra o `password` supera 72 bytes.
-   - `validateLoanPayload` (`src/middlewares/validateLoan.middleware.ts`): falta `roomId`/`instructorId`/`numeroPc`, se intenta enviar `guardaId` en el body, o los tipos son incorrectos.
-   - `validateLoanIdParameter`: `:id` en `/loans/:id` no es entero positivo (`/loans/abc` o `/loans/0`).
-   - `validateLoanSearchQuery`: `?roomId=...` no es UUID válido.
-4. **Ruta que no existe (`404`):** middleware final en `src/app.ts` antes de `globalErrorHandler`.
-
----
-
-### Camino B · Errores de Dominio, Prisma o Servidor que llegan a `globalErrorHandler`
-
-1. **Dónde nace el error:**
-   - En `AuthService` o `LoanService`: lanzan `throw new DomainError(codigo, mensaje)` (`src/errors/domain.error.ts`), sin depender de Express ni códigos HTTP.
-   - En `PrismaLoanRepository.create`: captura errores conocidos de PostgreSQL/Prisma (`P2003` FK inexistente → `VALIDATION_ERROR`, `P2004` check constraint → `VALIDATION_ERROR`).
-   - En `express.json()`: si el JSON enviado tiene error de sintaxis, genera `err.type === 'entity.parse.failed'`.
-2. **Cómo viaja hasta el manejador global:**
-   - En el `catch (error)` de `AuthController` / `LoanController` se ejecuta **`next(error);`**.
-   - Al pasar un argumento dentro de `next(error)`, Express salta las rutas restantes y entrega el error al middleware de 4 parámetros al final de `src/app.ts`: **`globalErrorHandler(err, _req, res, next)`**.
-3. **Cómo responde `globalErrorHandler` (`src/middlewares/errorHandler.middleware.ts`):**
-   ```ts
-   const domainErrorStatus: Record<DomainError['code'], number> = {
-     VALIDATION_ERROR: 400,
-     UNAUTHORIZED: 401,
-     FORBIDDEN: 403,
-     NOT_FOUND: 404,
-     CONFLICT: 409
-   };
-   ```
-   - Si `err instanceof DomainError` → responde con `domainErrorStatus[err.code]` y `{ success: false, code, error }`.
-   - Si `err.type === 'entity.parse.failed'` → responde **`400`** (`"El cuerpo JSON está malformado."`).
-   - Cualquier otro error inesperado → registra `console.error(err)` internamente y responde **`500`** genérico sin mostrar detalles técnicos ni stack trace al cliente.
+1. **Directo en el Middleware (sin `throw`):**  
+   `authenticate` (`401`), `authorize` (`403`), `validate*` (`400`) y el middleware 404 final en `src/app.ts` responden inmediatamente con `res.status(...).json(...)` y `return;`. No llegan ni al controlador ni al servicio.
+2. **Lanzado como `DomainError` o error de Prisma → `globalErrorHandler`:**
+   - **En los Servicios (`LoanService`, `UserService`, `RoomService`, `EquipmentService`, `IncidentService`, `AuthService`):** lanzan `throw new DomainError(code, message)`.
+   - **En los Repositorios Prisma (`Prisma*Repository`):** capturan códigos de PostgreSQL/Prisma y los traducen:
+     - `P2002` (dato único duplicado, ej. email, placa SENA o nombre de sala) → `DomainError('CONFLICT', ...)` (**`409`**).
+     - `P2003` / `P2004` (clave foránea inexistente o `CHECK` violado) → `DomainError('VALIDATION_ERROR', ...)` (**`400`**).
+     - `P2025` (registro no encontrado al actualizar) → devuelve `null` y el servicio lanza `DomainError('NOT_FOUND', ...)` (**`404`**).
+   - **¿Cómo llegan al manejador global?**  
+     En Express 5 (y con `try/catch { next(error); }`), cualquier error lanzado en un controlador `async` viaja hasta `globalErrorHandler` al final de `src/app.ts`, el cual traduce:
+     ```ts
+     const domainErrorStatus: Record<DomainError['code'], number> = {
+       VALIDATION_ERROR: 400,
+       UNAUTHORIZED: 401,
+       FORBIDDEN: 403,
+       NOT_FOUND: 404,
+       CONFLICT: 409
+     };
+     ```
+     Si el error es `entity.parse.failed` (JSON roto) devuelve `400`, y si es cualquier falla inesperada registra `console.error(err)` en el servidor y devuelve `500` genérico sin filtrar información interna.
