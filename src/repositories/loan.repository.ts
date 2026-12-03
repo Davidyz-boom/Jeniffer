@@ -13,6 +13,7 @@ export interface LoanFilters {
   roomId?: string;
   instructorId?: string;
   guardaId?: string;
+  estados?: LoanStatus[];
 }
 
 export interface LoanRepository {

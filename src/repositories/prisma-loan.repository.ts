@@ -65,7 +65,10 @@ export class PrismaLoanRepository implements LoanRepository {
       where: {
         ...(filters.roomId ? { roomId: filters.roomId } : {}),
         ...(filters.instructorId ? { instructorId: filters.instructorId } : {}),
-        ...(filters.guardaId ? { guardaId: filters.guardaId } : {})
+        ...(filters.guardaId ? { guardaId: filters.guardaId } : {}),
+        ...(filters.estados && filters.estados.length > 0
+          ? { estado: { in: filters.estados } }
+          : {})
       },
       orderBy: { createdAt: 'desc' }
     });
