@@ -8,16 +8,17 @@ datasource db {
 }
 
 model User {
-  id              String     @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
-  email           String     @unique @db.VarChar(255)
-  nombre          String     @db.VarChar(150)
-  rol             String     @db.VarChar(20)
-  passwordHash    String?    @map("password_hash") @db.Text
-  activo          Boolean    @default(true)
-  createdAt       DateTime   @default(now()) @map("created_at") @db.Timestamptz(6)
-  instructorLoans Loan[]     @relation("LoanInstructor")
-  guardLoans      Loan[]     @relation("LoanGuard")
-  incidents       Incident[] @relation("IncidentReporter")
+  id                String     @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  email             String     @unique @db.VarChar(255)
+  passwordHash      String?    @map("password_hash") @db.Text
+  nombre            String     @db.VarChar(150)
+  rol               String     @db.VarChar(20)
+  activo            Boolean    @default(true)
+  createdAt         DateTime   @default(now()) @map("created_at") @db.Timestamptz(6)
+  instructorLoans   Loan[]     @relation("LoanInstructor")
+  guardLoans        Loan[]     @relation("LoanGuard")
+  incidents         Incident[] @relation("IncidentReporter")
+  resolvedIncidents Incident[] @relation("IncidentResolver")
 
   @@map("users")
 }
@@ -73,8 +74,12 @@ model Incident {
   prioridad   String    @db.VarChar(10)
   estado      String    @default("PENDIENTE") @db.VarChar(16)
   createdAt   DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  resolvedAt  DateTime? @map("resolved_at") @db.Timestamptz(6)
+  resolvedBy  String?   @map("resolved_by") @db.Uuid
+  solucion    String?   @db.Text
   equipment   Equipment @relation(fields: [equipmentId], references: [id], onDelete: Restrict, onUpdate: Cascade)
   reporter    User      @relation("IncidentReporter", fields: [reportedBy], references: [id], onDelete: Restrict, onUpdate: Cascade)
+  resolver    User?     @relation("IncidentResolver", fields: [resolvedBy], references: [id], onDelete: Restrict, onUpdate: Cascade)
 
   @@index([equipmentId, estado], map: "idx_incidents_equipment_status")
   @@map("incidents")

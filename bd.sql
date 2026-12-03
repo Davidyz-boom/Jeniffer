@@ -9,9 +9,9 @@ CREATE EXTENSION IF NOT EXISTS "pgcrypto";
 CREATE TABLE users (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   email VARCHAR(255) NOT NULL UNIQUE,
+  password_hash TEXT,
   nombre VARCHAR(150) NOT NULL,
   rol VARCHAR(20) NOT NULL CHECK (rol IN ('ADMIN', 'GUARDA', 'INSTRUCTOR')),
-  password_hash TEXT,
   activo BOOLEAN NOT NULL DEFAULT TRUE,
   created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
@@ -50,9 +50,16 @@ CREATE TABLE incidents (
   equipment_id UUID NOT NULL REFERENCES equipment(id) ON DELETE RESTRICT,
   reported_by UUID NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
   descripcion TEXT NOT NULL,
-  prioridad VARCHAR(10) NOT NULL CHECK (prioridad IN ('BAJA', 'MEDIA', 'ALTA')),
+  prioridad VARCHAR(10) NOT NULL CHECK (prioridad IN ('BAJA', 'MEDIA', 'ALTA', 'CRITICA')),
   estado VARCHAR(16) NOT NULL DEFAULT 'PENDIENTE' CHECK (estado IN ('PENDIENTE', 'EN_PROCESO', 'RESUELTA')),
-  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  resolved_at TIMESTAMPTZ(6),
+  resolved_by UUID REFERENCES users(id) ON DELETE RESTRICT ON UPDATE CASCADE,
+  solucion TEXT,
+  CONSTRAINT incidents_resolution_consistency_check CHECK (
+    (estado = 'RESUELTA' AND resolved_at IS NOT NULL AND resolved_by IS NOT NULL)
+    OR (estado IN ('PENDIENTE', 'EN_PROCESO') AND resolved_at IS NULL AND resolved_by IS NULL)
+  )
 );
 
 CREATE INDEX idx_equipment_room ON equipment(room_id);
